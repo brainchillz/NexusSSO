@@ -1,0 +1,47 @@
+# Nexus SSO — bridge networking, one named volume.
+#
+# Deliberately NOT host networking: unlike nexus-ipam (whose sweeper has to be
+# on the LAN) this app only needs one TCP port, so the default bridge is right.
+#
+# Two ways to run it, chosen in .env:
+#
+#   1. Behind caddy on the docker host (recommended). Caddy already holds the
+#      wildcard certificate there, which matters more here than anywhere else:
+#      the sign-in flow bounces a browser through this origin, so a self-signed
+#      certificate means a warning on every single sign-in. Set NEXUSSSO_TLS=0,
+#      PROXY_FIX=1 and — critically — COOKIE_SECURE=1, since the app can no
+#      longer infer TLS from its own listener. Same shape as the dashboard's
+#      reverse-proxied setup used elsewhere in the suite.
+#
+#   2. Standalone HTTPS, terminating TLS itself with a generated self-signed
+#      pair. Fine for a first look; replace the pair before real use.
+services:
+  nexus-sso:
+    build: .
+    image: nexus-sso:latest
+    container_name: nexus-sso
+    restart: unless-stopped
+    ports:
+      # Bind to loopback when caddy fronts it, so the plain-HTTP backend is
+      # unreachable except through the proxy — that is the precondition for
+      # trusting X-Forwarded-For at all.
+      - "${LISTEN_ADDR:-0.0.0.0}:${HOST_PORT:-8450}:8450"
+    environment:
+      NEXUSSSO_DATA_DIR: /data
+      NEXUSSSO_TLS: "${NEXUSSSO_TLS:-1}"
+      NEXUSSSO_COOKIE_SECURE: "${NEXUSSSO_COOKIE_SECURE:-1}"
+      NEXUSSSO_PROXY_FIX: "${NEXUSSSO_PROXY_FIX:-0}"
+      # Goes into every assertion's `iss` claim and must match what relying
+      # parties are configured to expect, so it has to be the externally
+      # reachable URL — not the container's own address.
+      NEXUSSSO_ISSUER_URL: "${NEXUSSSO_ISSUER_URL:-}"
+      NEXUSSSO_ASSERTION_TTL: "${NEXUSSSO_ASSERTION_TTL:-120}"
+      NEXUSSSO_SESSION_HOURS: "${NEXUSSSO_SESSION_HOURS:-12}"
+      # Only read on first run, to create the initial admin. Remove it from
+      # .env afterwards.
+      NEXUSSSO_ADMIN_PASSWORD: "${NEXUSSSO_ADMIN_PASSWORD:-}"
+    volumes:
+      - nexus-sso-data:/data
+
+volumes:
+  nexus-sso-data:

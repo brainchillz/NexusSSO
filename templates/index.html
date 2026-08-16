@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nexus SSO</title>
+<meta name="theme-color" content="#1b1c1e">
+<link rel="stylesheet" href="/static/css/style.css">
+<script>
+  // Set the theme before first paint so there is no flash.
+  try { if (localStorage.getItem('theme') === 'light')
+          document.documentElement.classList.add('theme-light'); } catch (e) {}
+</script>
+</head>
+<body>
+
+<div id="login-screen" class="login-screen">
+  <form class="login-box" id="login-form" autocomplete="on">
+    <h1>Nexus <span>SSO</span></h1>
+    <p class="login-sub" id="login-sub">single sign-on</p>
+    <p class="login-target" id="login-target" hidden></p>
+    <label for="login-user">Username</label>
+    <input id="login-user" name="username" autocomplete="username" required autofocus>
+    <label for="login-pass">Password</label>
+    <input id="login-pass" name="password" type="password"
+           autocomplete="current-password" required>
+    <div class="login-err" id="login-err" hidden></div>
+    <button class="btn primary" type="submit" id="login-btn">Sign in</button>
+  </form>
+</div>
+
+<div id="app" class="app" hidden>
+  <header class="topbar">
+    <div class="brand">Nexus <span>SSO</span>
+      <span class="sub" id="brand-sub"></span></div>
+    <div class="topbar-actions">
+      <button class="btn" id="theme-btn" type="button">Light</button>
+      <button class="btn" id="logout-btn" type="button">Sign out</button>
+    </div>
+  </header>
+
+  <main class="content">
+    <section class="panel">
+      <div class="panel-head">
+        <h2>Applications</h2>
+        <button class="btn" id="add-btn" type="button">Add manually</button>
+        <button class="btn primary" id="enroll-btn" type="button">Enroll an application</button>
+      </div>
+      <p class="hint">Only applications listed here can receive a sign-in.
+        The callback address is fixed at registration — never taken from the
+        request — which is what stops this page from being turned into an open
+        redirect.</p>
+      <p class="hint"><b>Enrolling</b> gives you a one-time code to paste into
+        the application's own settings; it registers itself and picks up this
+        issuer's key without anyone copying values by hand. That is the easier
+        route for anything running in a container, where the alternative means
+        editing <span class="mono">.env</span> and recreating.</p>
+      <div class="table-wrap">
+        <table id="aud-table">
+          <thead><tr>
+            <th>Id</th><th>Name</th><th>Callback</th><th>State</th><th></th>
+          </tr></thead>
+          <tbody id="aud-rows"></tbody>
+        </table>
+      </div>
+      <p class="empty" id="aud-empty" hidden>No applications registered yet.</p>
+    </section>
+
+    <section class="panel" id="codes-panel" hidden>
+      <h2>Outstanding enrollment codes</h2>
+      <p class="hint">Single use, and they expire. Revoke any you did not
+        finish using.</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Application</th><th>Expires in</th><th></th></tr></thead>
+          <tbody id="code-rows"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <h2>People</h2>
+        <button class="btn primary" id="user-btn" type="button">Add person</button>
+      </div>
+      <p class="hint">Anyone here can sign in once and reach every application
+        they already have an account on. Signing in here does <b>not</b> create
+        accounts anywhere — each application still decides who its users are and
+        what they may do, so a name added here reaches only the applications
+        where that same username already exists.</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Username</th><th></th></tr></thead>
+          <tbody id="user-rows"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="panel">
+      <h2>Signing key</h2>
+      <p class="hint">Copy these into the environment file of any application
+        that should trust this issuer. The private half never leaves this host.</p>
+      <pre class="keyblock" id="keyblock">loading…</pre>
+    </section>
+  </main>
+</div>
+
+<div class="modal-backdrop" id="modal-backdrop" hidden>
+  <div class="modal">
+    <div class="modal-head">
+      <h3 id="modal-title">Register application</h3>
+      <button class="modal-close" id="modal-close" type="button"
+              aria-label="Close">&times;</button>
+    </div>
+    <form id="aud-form">
+      <label for="f-id">Id</label>
+      <input id="f-id" required placeholder="node1">
+      <p class="field-hint">Lowercase letters, digits and hyphens. This is the
+        value the application sets as its audience.</p>
+      <label for="f-name">Name</label>
+      <input id="f-name" placeholder="Dashboard — node1">
+      <label for="f-callback">Callback URL</label>
+      <input id="f-callback" required placeholder="https://node1.example.com:8443/sso/callback">
+      <div class="login-err" id="form-err" hidden></div>
+      <div class="modal-actions">
+        <button class="btn" type="button" id="cancel-btn">Cancel</button>
+        <button class="btn primary" type="submit">Register</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="enroll-backdrop" hidden>
+  <div class="modal">
+    <div class="modal-head">
+      <h3>Enroll an application</h3>
+      <button class="modal-close" id="enroll-close" type="button" aria-label="Close">&times;</button>
+    </div>
+    <form id="enroll-form">
+      <label for="e-id">Application id</label>
+      <input id="e-id" required placeholder="node1">
+      <p class="field-hint">Fixed here, not chosen by whatever redeems the
+        code. Assertions are addressed to it, so an application cannot enroll
+        under a name another one's sign-ins are aimed at.</p>
+      <label for="e-name">Label</label>
+      <input id="e-name" placeholder="Dashboard — node1">
+      <div class="login-err" id="enroll-err" hidden></div>
+      <div class="modal-actions">
+        <button class="btn" type="button" id="enroll-cancel">Cancel</button>
+        <button class="btn primary" type="submit">Generate code</button>
+      </div>
+    </form>
+    <div id="enroll-result" hidden>
+      <p class="hint">Paste this into the application's Single sign-on settings.
+        It works once and is shown only now.</p>
+      <pre class="keyblock" id="enroll-code"></pre>
+      <div class="modal-actions">
+        <button class="btn primary" type="button" id="enroll-done">Done</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="user-backdrop" hidden>
+  <div class="modal">
+    <div class="modal-head">
+      <h3>Add person</h3>
+      <button class="modal-close" id="user-close" type="button" aria-label="Close">&times;</button>
+    </div>
+    <form id="user-form">
+      <label for="u-name">Username</label>
+      <input id="u-name" required placeholder="daver" autocomplete="off">
+      <p class="field-hint">Use the same username they already have on the
+        applications they should reach — matching names is what links the two.</p>
+      <label for="u-pass">Password</label>
+      <input id="u-pass" type="password" required autocomplete="new-password">
+      <p class="field-hint">At least 8 characters.</p>
+      <div class="login-err" id="user-err" hidden></div>
+      <div class="modal-actions">
+        <button class="btn" type="button" id="user-cancel">Cancel</button>
+        <button class="btn primary" type="submit">Add</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<script src="/static/js/core.js"></script>
+</body>
+</html>

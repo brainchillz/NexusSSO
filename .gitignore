@@ -1,0 +1,17 @@
+# Runtime state — NEVER commit. auth.json holds the session secret, the admin
+# password hash AND the Ed25519 signing seed: whoever has it can mint an
+# assertion for any registered application.
+auth.json
+audiences.json
+enroll-codes.json
+certs/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Push credentials
+*-token
+
+# Docker
+.env
