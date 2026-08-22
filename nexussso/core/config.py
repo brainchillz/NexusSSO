@@ -8,6 +8,7 @@ import os
 import json
 import tempfile
 from datetime import timedelta
+from urllib.parse import urlsplit
 
 APP_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 STATIC_DIR = os.path.join(APP_DIR, 'static')
@@ -46,6 +47,38 @@ PROXY_FIX = env_bool('NEXUSSSO_PROXY_FIX', False)
 # has to match what relying parties are configured to expect, so it must be
 # the externally reachable URL, not the bind address.
 ISSUER_URL = os.environ.get('NEXUSSSO_ISSUER_URL', '').rstrip('/')
+
+# ── Passkeys (WebAuthn) ───────────────────────────────────────────────
+# Off unless the operator turns it on. Defaults are load-bearing once
+# released, so an upgrade must never grow an authentication surface on a
+# deployment that did not ask for one: with this unset no route is
+# registered, no dependency is imported and auth.json is untouched.
+PASSKEYS_ENABLED = env_bool('NEXUSSSO_PASSKEYS', False)
+
+# The WebAuthn Relying Party ID — the DNS name credentials are bound to.
+# It MUST come from configuration. issuer_url() falls back to
+# request.host_url when ISSUER_URL is unset, and deriving an expected origin
+# from an attacker-controllable Host header defeats the entire point of
+# WebAuthn's origin check. Overriding this to a registrable suffix (the apex)
+# would let any sibling subdomain drive a ceremony for these credentials, so
+# the default — the issuer's own hostname — is the narrow one.
+RP_ID = os.environ.get('NEXUSSSO_RP_ID', '') or (urlsplit(ISSUER_URL).hostname or '')
+
+# The origin the browser must be on. Always the issuer's own URL, even when
+# RP_ID is widened to the apex.
+RP_ORIGIN = ISSUER_URL
+
+
+def passkey_config_error():
+    """Why passkeys cannot be enabled, or None when the config is usable."""
+    if not PASSKEYS_ENABLED:
+        return None
+    if not RP_ID or not RP_ORIGIN:
+        return ('NEXUSSSO_PASSKEYS is on but the relying-party identity is '
+                'unresolvable: set NEXUSSSO_ISSUER_URL (or NEXUSSSO_RP_ID). '
+                'Refusing to derive it from the request Host header.')
+    return None
+
 
 # How long a minted assertion is valid. Deliberately tiny: it is used once,
 # immediately, to cross one redirect. Anything longer is a replay window.

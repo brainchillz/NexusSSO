@@ -9,7 +9,8 @@ own answers to those questions.
 from flask import Flask, send_from_directory
 
 from .core.config import (STATIC_DIR, TEMPLATES_DIR, SESSION_COOKIE_CONFIG,
-                          PROXY_FIX, ensure_dirs)
+                          PROXY_FIX, PASSKEYS_ENABLED, ensure_dirs,
+                          passkey_config_error)
 
 
 def create_app():
@@ -35,6 +36,19 @@ def create_app():
     app.before_request(auth.require_login)
     app.register_blueprint(auth.bp)
     app.register_blueprint(sso.bp)
+
+    # Passkeys are opt-in for the operator. Off means the routes do not
+    # exist at all — a 404, not a 403 — the webauthn dependency is never
+    # imported, and any credentials already in auth.json are left alone so
+    # the switch can be flipped back. An unconfigured relying-party identity
+    # is a startup failure rather than a silent fallback to the request's
+    # Host header, which would defeat WebAuthn's origin check.
+    if PASSKEYS_ENABLED:
+        problem = passkey_config_error()
+        if problem:
+            raise RuntimeError(problem)
+        from .core import passkeys
+        app.register_blueprint(passkeys.bp)
 
     @app.route('/')
     def index():

@@ -96,6 +96,105 @@ have an account on. **Adding someone here creates no account anywhere** — each
 application still owns its own users and decides what they may do, so a name
 added here reaches only the applications where that same username exists.
 
+### Roles
+
+Two, and only two.
+
+| | `admin` | `user` |
+|---|---|---|
+| Sign in, reach relying parties | yes | yes |
+| Manage own password and passkeys | yes | yes |
+| Register / remove relying parties | yes | — |
+| Add / remove accounts, mint codes | yes | — |
+
+**A record with no `role` is an administrator.** Every account predates the
+distinction and could already do everything, so absence has to keep meaning
+what it meant — an upgrade must not quietly demote the person holding the only
+account.
+
+New accounts default to `user`, and an unrecognised value becomes `user` too:
+a typo should under-privilege, never over-privilege. The check is an allowlist
+of what an ordinary account may reach, so a route added later is
+administrator-only until someone decides otherwise.
+
+The last administrator cannot be deleted or demoted — ordinary accounts cannot
+promote anyone, so that would strand the issuer with no way back except
+editing `auth.json` on the host. `app.py list-users` and `app.py set-role` are
+the recovery path.
+
+### Invitations
+
+The companion to enrollment codes, and deliberately their mirror: those
+register an *application* without hand-copying config, these let a *person*
+set up an account without an administrator in the loop.
+
+An administrator mints an invitation naming the username and the role. The
+invitee opens the link, **chooses their own password**, and may add a passkey
+on the device they are holding. **They choose neither their name nor their
+privileges** — the same rule enrollment codes follow for audience ids.
+
+The password is what makes this admin-less rather than a concession. A passkey
+lives only on the device that created it, and not every desktop has a syncing
+keychain — so without a password, signing in from a second machine would need
+an administrator every time. The property worth keeping was never *no
+password*; it was **the operator never chooses or transmits one**, and that
+still holds: it is set by the invitee, over TLS, and nobody else ever sees it.
+
+The passkey at join is optional, and declining the platform prompt falls
+through to password-only rather than failing.
+
+Single use, an hour by default, stored only as SHA-256, capped at 32
+outstanding. Nothing is consumed until everything that can fail has succeeded,
+so a dismissed prompt or a mistyped password does not cost the invitee their
+one-time code.
+
+Requires passkeys to be enabled.
+
+## Passkeys
+
+Off by default. Set `NEXUSSSO_PASSKEYS=1` and the issuer grows a second way
+in: `navigator.credentials` instead of a password, on the one origin every
+browser sign-in already funnels through.
+
+Passkeys are origin-bound, so doing them per application would mean a separate
+credential — and a separate implementation — for every relying party.
+`/sso/authorize` already put all of that behind one origin, so passkey support
+lands entirely here. **No relying party changes.** The assertion format does
+not move, the verifier does not grow a branch, and nothing downstream can tell
+which method was used.
+
+Three properties the code is arranged to protect:
+
+- **Off means absent.** No route, no `webauthn` import, no change to
+  `auth.json`. The login screen renders exactly as it did.
+- **Off is reversible.** Turning it off hides the routes; credentials stay in
+  `auth.json` and work again when it comes back. Destroying one is an explicit
+  act (`app.py remove-passkey`).
+- **Passwords stay.** A passkey is added alongside, never instead. This issuer
+  is the single front door, so an authenticator in a drawer must never lock
+  anyone out. `app.py list-passkeys` / `remove-passkey` are the recovery path.
+
+The relying-party ID comes from `NEXUSSSO_RP_ID`, or the host of `ISSUER_URL`.
+It is never derived from the request — taking an expected origin from an
+attacker-supplied `Host` header would defeat the origin binding that makes any
+of this worth doing. With passkeys on and neither set, the app refuses to
+start.
+
+Credentials are bound to that name permanently: rename the issuer and every
+one of them dies, regardless of backups. It also needs a genuinely trusted
+certificate — browsers refuse WebAuthn on an origin with certificate errors
+even when the visitor accepted the warning.
+
+Sign-in uses discoverable credentials and takes no username, which is also why
+the login options endpoint cannot be used to probe whether an account exists.
+
+One thing you cannot get: there is no way to tell a relying party that a
+session was passkey-backed. The assertion has no `amr`-style claim, so "this
+application requires a passkey but that one accepts a password" is not
+expressible. Adding such a claim would be additive here but would need every
+relying party to grow code to consume it — which is exactly the boundary this
+design draws.
+
 ## How a sign-in goes
 
 ```

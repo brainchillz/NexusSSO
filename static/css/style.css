@@ -69,6 +69,10 @@ input:focus { border-color: var(--primary); outline: none; }
 .login-err { margin-top: 14px; padding: 8px 10px; font-size: 13px;
   color: var(--red); border: 1px solid var(--red); border-radius: var(--radius); }
 .login-box .btn { width: 100%; margin-top: 18px; }
+/* The "or passkey" affordance. Hidden entirely unless the issuer offers it,
+   so a deployment with passkeys off renders the box exactly as before. */
+.passkey-or { margin-top: 16px; font-size: 11px; text-transform: uppercase;
+  letter-spacing: 0.08em; color: var(--text-muted); text-align: center; }
 
 /* ─── Buttons ─────────────────────────── */
 .btn {
@@ -141,3 +145,8 @@ td.actions .btn { padding: 4px 9px; font-size: 12px; border-color: transparent; 
   margin-top: 20px; }
 
 [hidden] { display: none !important; }
+
+/* The invitation screen's optional-passkey checkbox. */
+.join-check { display: flex; align-items: center; gap: 8px; font-size: 13px;
+  margin-top: 4px; cursor: pointer; }
+.join-check input { width: auto; margin: 0; }

@@ -37,6 +37,11 @@ services:
       NEXUSSSO_ISSUER_URL: "${NEXUSSSO_ISSUER_URL:-}"
       NEXUSSSO_ASSERTION_TTL: "${NEXUSSSO_ASSERTION_TTL:-120}"
       NEXUSSSO_SESSION_HOURS: "${NEXUSSSO_SESSION_HOURS:-12}"
+      # Passkeys, off unless asked for. With this 0 the app registers no
+      # WebAuthn routes at all. RP_ID defaults to the host of ISSUER_URL;
+      # set it only to override, and never to a value taken from a request.
+      NEXUSSSO_PASSKEYS: "${NEXUSSSO_PASSKEYS:-0}"
+      NEXUSSSO_RP_ID: "${NEXUSSSO_RP_ID:-}"
       # Only read on first run, to create the initial admin. Remove it from
       # .env afterwards.
       NEXUSSSO_ADMIN_PASSWORD: "${NEXUSSSO_ADMIN_PASSWORD:-}"

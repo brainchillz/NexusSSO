@@ -10,6 +10,7 @@ os.environ['NEXUSSSO_DATA_DIR'] = _TMP
 os.environ['NEXUSSSO_AUTH_FILE'] = os.path.join(_TMP, 'auth.json')
 os.environ['NEXUSSSO_AUDIENCES_FILE'] = os.path.join(_TMP, 'audiences.json')
 os.environ['NEXUSSSO_CODES_FILE'] = os.path.join(_TMP, 'enroll-codes.json')
+os.environ['NEXUSSSO_INVITES_FILE'] = os.path.join(_TMP, 'invites.json')
 os.environ['NEXUSSSO_TLS'] = '0'
 os.environ['NEXUSSSO_ADMIN_PASSWORD'] = 'test-password-123'
 os.environ['NEXUSSSO_ISSUER_URL'] = 'https://sso.example.com:8450'
@@ -23,9 +24,10 @@ def clean_state():
     """Each test starts with no registered applications and no outstanding
     enrollment codes. Without this the cap test's 32 codes leak into whatever
     runs next, and failures depend on file order."""
-    from nexussso.core import enroll
+    from nexussso.core import enroll, invites
     audiences.save([])
     enroll._save([])
+    invites._save([])
     yield
 
 

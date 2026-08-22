@@ -57,6 +57,259 @@ async function doLogin(e) {
   start();
 }
 
+// ─── Passkeys ───────────────────────────────────────────
+// Only ever reached when /api/me advertises `passkeys`. With the feature off
+// the issuer has no such routes and none of this runs.
+
+const b64urlToBytes = (s) => {
+  const pad = s.replace(/-/g, '+').replace(/_/g, '/');
+  const raw = atob(pad + '='.repeat((4 - pad.length % 4) % 4));
+  return Uint8Array.from(raw, (c) => c.charCodeAt(0));
+};
+
+const bytesToB64url = (buf) =>
+  btoa(String.fromCharCode(...new Uint8Array(buf)))
+    .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+
+// The browser wants ArrayBuffers where the server sent base64url strings.
+function decodeRequestOptions(o) {
+  o.challenge = b64urlToBytes(o.challenge);
+  (o.allowCredentials || []).forEach((c) => { c.id = b64urlToBytes(c.id); });
+  return o;
+}
+
+function decodeCreationOptions(o) {
+  o.challenge = b64urlToBytes(o.challenge);
+  o.user.id = b64urlToBytes(o.user.id);
+  (o.excludeCredentials || []).forEach((c) => { c.id = b64urlToBytes(c.id); });
+  return o;
+}
+
+const encodeCredential = (cred) => ({
+  id: cred.id,
+  rawId: bytesToB64url(cred.rawId),
+  type: cred.type,
+  clientExtensionResults: cred.getClientExtensionResults(),
+  response: Object.fromEntries(
+    ['clientDataJSON', 'attestationObject', 'authenticatorData',
+     'signature', 'userHandle']
+      .filter((k) => cred.response[k])
+      .map((k) => [k, bytesToB64url(cred.response[k])])),
+});
+
+async function doPasskeyLogin() {
+  const err = $('login-err');
+  err.hidden = true;
+  try {
+    const options = decodeRequestOptions(
+      await api('/api/passkeys/login/options', { method: 'POST' }));
+    const assertion = await navigator.credentials.get({ publicKey: options });
+    await api('/api/passkeys/login/verify',
+              jsonPost({ credential: encodeCredential(assertion) }));
+  } catch (ex) {
+    // An abort is the visitor dismissing the platform prompt, not a failure.
+    if (ex.name === 'NotAllowedError' || ex.name === 'AbortError') return;
+    err.textContent = ex.message;
+    err.hidden = false;
+    return;
+  }
+  // Same handoff the password path takes.
+  try {
+    const r = await api('/api/sso/resume');
+    if (r.redirect) { location.href = r.redirect; return; }
+  } catch (ex) { /* nothing pending */ }
+  start();
+}
+
+async function addPasskey() {
+  try {
+    const options = decodeCreationOptions(
+      await api('/api/passkeys/register/options', { method: 'POST' }));
+    const created = await navigator.credentials.create({ publicKey: options });
+    const name = (prompt('Name this passkey', 'my device') || '').trim();
+    await api('/api/passkeys/register/verify',
+              jsonPost({ credential: encodeCredential(created), name }));
+  } catch (ex) {
+    if (ex.name === 'NotAllowedError' || ex.name === 'AbortError') return;
+    alert(ex.message);
+    return;
+  }
+  loadPasskeys();
+}
+
+async function removePasskey(id, name) {
+  if (!confirm(`Remove the passkey "${name}"? That device will no longer sign you in.`)) return;
+  await api('/api/passkeys/' + encodeURIComponent(id), { method: 'DELETE' });
+  loadPasskeys();
+}
+
+function renderPasskeys(items) {
+  const rows = $('passkey-rows');
+  rows.textContent = '';
+  $('passkey-empty').hidden = items.length > 0;
+  for (const k of items) {
+    const tr = document.createElement('tr');
+    const name = document.createElement('td');
+    name.textContent = k.name;
+    const created = document.createElement('td');
+    created.textContent = k.created
+      ? new Date(k.created * 1000).toLocaleDateString() : '';
+    const actions = document.createElement('td');
+    actions.className = 'actions';
+    const del = document.createElement('button');
+    del.className = 'btn danger';
+    del.type = 'button';
+    del.textContent = 'Remove';
+    del.addEventListener('click', () => removePasskey(k.id, k.name));
+    actions.appendChild(del);
+    tr.append(name, created, actions);
+    rows.appendChild(tr);
+  }
+}
+
+async function loadPasskeys() {
+  const r = await api('/api/passkeys');
+  renderPasskeys(r.passkeys || []);
+}
+
+// ─── Invitations ────────────────────────────────────────
+
+async function loadInvites() {
+  const r = await api('/api/invites');
+  const rows = $('invite-rows');
+  rows.textContent = '';
+  const items = r.invites || [];
+  $('invite-empty').hidden = items.length > 0;
+  for (const i of items) {
+    const tr = document.createElement('tr');
+    const name = document.createElement('td');
+    name.className = 'mono';
+    name.textContent = i.username;
+    const role = document.createElement('td');
+    role.textContent = i.role === 'admin' ? 'administrator' : 'person';
+    const exp = document.createElement('td');
+    exp.textContent = Math.max(0, Math.round(i.expires_in / 60)) + ' min';
+    const act = document.createElement('td');
+    act.className = 'actions';
+    const del = document.createElement('button');
+    del.className = 'btn danger';
+    del.type = 'button';
+    del.textContent = 'Revoke';
+    del.addEventListener('click', async () => {
+      await api('/api/invites/' + encodeURIComponent(i.id), { method: 'DELETE' });
+      loadInvites();
+    });
+    act.appendChild(del);
+    tr.append(name, role, exp, act);
+    rows.appendChild(tr);
+  }
+}
+
+function openInvite() {
+  $('invite-err').hidden = true;
+  $('invite-form').hidden = false;
+  $('invite-result').hidden = true;
+  $('invite-form').reset();
+  $('invite-backdrop').hidden = false;
+  $('i-name').focus();
+}
+
+const closeInvite = () => { $('invite-backdrop').hidden = true; loadInvites(); };
+
+async function submitInvite(e) {
+  e.preventDefault();
+  const err = $('invite-err');
+  err.hidden = true;
+  let r;
+  try {
+    r = await api('/api/invites', jsonPost({
+      username: $('i-name').value.trim(),
+      role: $('i-role').value,
+    }));
+  } catch (ex) {
+    err.textContent = ex.message;
+    err.hidden = false;
+    return;
+  }
+  // Shown once and never again — the server keeps only a hash.
+  $('invite-link').textContent =
+    `${location.origin}/?join=${encodeURIComponent(r.code)}`;
+  $('invite-form').hidden = true;
+  $('invite-result').hidden = false;
+}
+
+// ─── Redeeming an invitation ────────────────────────────
+
+async function showJoin(code) {
+  $('login-screen').hidden = true;
+  $('app').hidden = true;
+  $('join-screen').hidden = false;
+  const err = $('join-err');
+  try {
+    // Opens the invitation and puts it in the session. Nothing is consumed,
+    // so a reload or a mistyped password costs nothing.
+    const info = await api('/api/join/begin', jsonPost({ code }));
+    $('join-who').innerHTML = 'Setting up <b></b>';
+    $('join-who').querySelector('b').textContent = info.username;
+    // Only offer a passkey where the browser can actually make one.
+    $('join-passkey-block').hidden = !window.PublicKeyCredential;
+    $('join-pass').focus();
+  } catch (ex) {
+    err.textContent = ex.message;
+    err.hidden = false;
+    $('join-form').querySelector('button').disabled = true;
+  }
+}
+
+async function doJoin(e) {
+  e.preventDefault();
+  const err = $('join-err');
+  err.hidden = true;
+  const pw = $('join-pass').value;
+  if (pw !== $('join-pass2').value) {
+    err.textContent = 'Those two passwords do not match';
+    err.hidden = false;
+    return;
+  }
+
+  const body = { password: pw };
+  const wantPasskey = !$('join-passkey-block').hidden && $('join-want-passkey').checked;
+  if (wantPasskey) {
+    try {
+      const options = decodeCreationOptions(await api('/api/join/options',
+                                                      { method: 'POST' }));
+      const created = await navigator.credentials.create({ publicKey: options });
+      body.credential = encodeCredential(created);
+      body.name = 'this device';
+    } catch (ex) {
+      // Declining the platform prompt should not cost them the account —
+      // fall through and set up with the password alone.
+      if (ex.name !== 'NotAllowedError' && ex.name !== 'AbortError') {
+        err.textContent = ex.message;
+        err.hidden = false;
+        return;
+      }
+    }
+  }
+
+  try {
+    await api('/api/join/verify', jsonPost(body));
+  } catch (ex) {
+    err.textContent = ex.message;
+    err.hidden = false;
+    return;
+  }
+  // Signed in already — drop the code from the address bar before anything
+  // else can see it, then continue exactly like any other sign-in.
+  history.replaceState(null, '', location.pathname);
+  $('join-screen').hidden = true;
+  try {
+    const r = await api('/api/sso/resume');
+    if (r.redirect) { location.href = r.redirect; return; }
+  } catch (ex) { /* nothing pending */ }
+  start();
+}
+
 async function doLogout() {
   try { await api('/api/logout', { method: 'POST' }); } catch (ex) {}
   location.href = '/';
@@ -267,6 +520,7 @@ async function submitUser(e) {
     await api('/api/users', jsonPost({
       username: $('u-name').value.trim(),
       password: $('u-pass').value,
+      role: $('u-role').value,
     }));
   } catch (ex) {
     err.textContent = ex.message;
@@ -310,13 +564,38 @@ async function start() {
   const me = await api('/api/me');
   $('login-screen').hidden = true;
   $('app').hidden = false;
-  $('brand-sub').textContent = `${me.user} · ${me.fqdn} · v${me.version}`;
-  await Promise.all([loadAudiences(), loadCodes(), loadUsers(), loadKey()]);
+  $('brand-sub').textContent =
+    `${me.user}${me.is_admin ? '' : ' (person)'} · ${me.fqdn} · v${me.version}`;
+
+  // Administration is hidden from an ordinary account. This is presentation
+  // only — the server refuses these routes with a 403 regardless of what the
+  // page chooses to draw.
+  const jobs = [];
+  for (const id of ['apps-panel', 'codes-panel', 'people-panel', 'key-panel']) {
+    $(id).hidden = !me.is_admin;
+  }
+  $('invite-panel').hidden = !(me.is_admin && me.passkeys);
+  if (me.is_admin) jobs.push(loadAudiences(), loadCodes(), loadUsers(), loadKey());
+  if (!$('invite-panel').hidden) jobs.push(loadInvites());
+
+  // Passkeys need a secure context; without one the button would only ever
+  // throw, so do not offer it.
+  $('passkey-panel').hidden = !(me.passkeys && window.PublicKeyCredential);
+  if (!$('passkey-panel').hidden) jobs.push(loadPasskeys());
+  await Promise.all(jobs);
 }
 
 async function boot() {
   applyTheme();
   $('login-form').addEventListener('submit', doLogin);
+  $('passkey-btn').addEventListener('click', doPasskeyLogin);
+  $('passkey-add').addEventListener('click', addPasskey);
+  $('invite-btn').addEventListener('click', openInvite);
+  $('invite-cancel').addEventListener('click', closeInvite);
+  $('invite-close').addEventListener('click', closeInvite);
+  $('invite-done').addEventListener('click', closeInvite);
+  $('invite-form').addEventListener('submit', submitInvite);
+  $('join-form').addEventListener('submit', doJoin);
   $('logout-btn').addEventListener('click', doLogout);
   $('theme-btn').addEventListener('click', toggleTheme);
   $('add-btn').addEventListener('click', openModal);
@@ -342,6 +621,11 @@ async function boot() {
     if (!$('user-backdrop').hidden) closeUser();
   });
 
+  // An invitation link is a distinct entry point: the visitor has no account
+  // yet, so there is nothing for start() to load.
+  const join = new URLSearchParams(location.search).get('join');
+  if (join) { showJoin(join); return; }
+
   try {
     await start();
   } catch (ex) {
@@ -349,6 +633,12 @@ async function boot() {
     // it was heading for is in the query string.
     const aud = new URLSearchParams(location.search).get('aud');
     showLogin(aud);
+    // api() throws away the body of a non-2xx, and the passkey flag rides on
+    // the signed-out 401. Read it directly.
+    try {
+      const body = await fetch('/api/me').then((r) => r.json());
+      $('passkey-login').hidden = !(body.passkeys && window.PublicKeyCredential);
+    } catch (e) { /* leave the button hidden */ }
   }
 }
 
