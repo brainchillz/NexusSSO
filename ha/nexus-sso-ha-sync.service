@@ -1,0 +1,7 @@
+[Unit]
+Description=Nexus SSO HA state sync (standby pulls from the VIP holder)
+Documentation=https://github.com/brainchillz/NexusSSO
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/nexus-sso-ha-sync

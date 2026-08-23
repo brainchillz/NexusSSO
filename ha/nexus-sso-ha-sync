@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# One-way state pull for an active-passive Nexus SSO pair.
+#
+# Runs on every node from a timer; direction is decided at run time by who
+# holds the VIP. The holder is the writer and never pulls. Everyone else
+# pulls from the VIP — which is always the current active node — so after a
+# failover the old primary starts pulling from the new active with no
+# reconfiguration.
+#
+# Two guards before any bytes move:
+#   * If this node holds the VIP, exit quietly.
+#   * If the instance answering at the VIP is unhealthy — or is serving the
+#     wrong signing key — there is nothing authoritative to copy. Skipping
+#     beats replicating a bad state over a good one.
+#
+# rsync writes each file to a temporary name and renames it into place, which
+# matches the app's own atomic-write discipline; the app re-reads state from
+# disk on every request, so a synced file takes effect with no restart.
+set -euo pipefail
+
+ENV_FILE=${NEXUSSSO_HA_ENV:-/etc/nexus-sso-ha/ha.env}
+# shellcheck source=/dev/null
+. "$ENV_FILE"
+: "${SSO_VIP:?SSO_VIP not set}" "${SSO_HOST:?SSO_HOST not set}" \
+  "${SSO_STATE_DIR:?SSO_STATE_DIR not set}"
+
+# The VIP holder is the writer; it never pulls.
+if ip -4 -o addr show | grep -qF "inet ${SSO_VIP}/"; then
+    exit 0
+fi
+
+if ! SSO_CHECK_ADDR="$SSO_VIP" "${SSO_CHECK_BIN:-/usr/local/bin/nexus-sso-ha-check}"; then
+    echo "active instance at ${SSO_VIP} is not healthy; not syncing" >&2
+    exit 0
+fi
+
+files=(auth.json audiences.json enroll-codes.json invites.json)
+remote_dir=${SSO_REMOTE_STATE_DIR:-$SSO_STATE_DIR}
+srcs=()
+for f in "${files[@]}"; do
+    srcs+=("${SSO_SSH_USER:-root}@${SSO_VIP}:${remote_dir}/${f}")
+done
+
+# --numeric-ids: the state files belong to the app's numeric uid (1000 in
+# the image), and the two hosts need not agree on what username that uid
+# carries. Mapping by name once landed the files on a standby at a uid the
+# app could not read.
+exec rsync -a --numeric-ids --ignore-missing-args \
+    --rsync-path="${SSO_REMOTE_RSYNC_PATH:-sudo rsync}" \
+    -e "ssh -i ${SSO_SSH_KEY:-/etc/nexus-sso-ha/ssh-key} -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/etc/nexus-sso-ha/known_hosts" \
+    "${srcs[@]}" "${SSO_STATE_DIR}/"

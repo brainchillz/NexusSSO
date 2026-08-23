@@ -1,0 +1,10 @@
+[Unit]
+Description=Run the Nexus SSO HA state sync every minute
+
+[Timer]
+OnBootSec=45
+OnUnitActiveSec=60
+AccuracySec=10
+
+[Install]
+WantedBy=timers.target

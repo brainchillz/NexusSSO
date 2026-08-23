@@ -251,6 +251,76 @@ Correctness is pinned by the RFC 8032 §7.1 vectors including the negative
 cases (`tests/test_ed25519.py`), and cross-checked against `cryptography`
 wherever it happens to be importable.
 
+## High availability
+
+An issuer outage never locks anyone out — relying parties keep their local
+passwords reachable — but it does take single sign-on down. Two early design
+decisions make a two-node active-passive pair almost free:
+
+* **Sessions are client-side.** The signed cookie *is* the session; there is
+  no server-side store, and even an in-flight WebAuthn challenge lives in the
+  cookie. Two instances sharing the same `auth.json` (same `secret_key`)
+  honour each other's cookies — a failover mid-sign-in completes on the
+  other node.
+* **Relying parties never call the issuer.** Assertions verify offline
+  against a pinned public key, so the issuer's only client is a browser, and
+  a shared signing seed makes both instances indistinguishable.
+
+What remains is the small server-side state (`auth.json`, `audiences.json`,
+`enroll-codes.json`, `invites.json`), which changes only on rare events. The
+`ha/` directory ships the rest:
+
+```bash
+# on each node, from the checkout, as root:
+ha/install-ha.sh --role primary --vip 203.0.113.50/24 --interface eth0 \
+    --peer <other-node-ip> --sso-host sso.example.net \
+    --ssh-key <key> --expect-kid <kid from /sso/jwks>
+# ... on the other node the same, with --role standby and the peers swapped
+```
+
+The shape it builds:
+
+* **One writer.** `keepalived` holds a virtual IP on the active node; the
+  issuer hostname points at the VIP and never changes — so the WebAuthn
+  relying-party ID never changes, and **passkeys survive failover**. Both
+  nodes run `state BACKUP` with `nopreempt`: the VIP moves on failure in
+  seconds and then stays put. Failback is an operator restarting keepalived
+  on the current holder, never an automatic bounce onto a node whose state
+  may be minutes stale.
+* **Health is checked end to end.** The tracked check fetches
+  `https://<issuer-host>/sso/jwks` through the node's own front proxy and,
+  given `--expect-kid`, insists on the right signing key — so a mis-seeded
+  instance that minted its own key can answer 200 forever and still never
+  hold the VIP.
+* **State flows toward the standby.** A one-minute timer on every node pulls
+  the four state files *from the VIP* — always the current active — and does
+  nothing when the node itself holds the VIP or the instance behind it is
+  unhealthy. Direction reverses after a failover with no reconfiguration.
+  rsync's write-then-rename matches the app's own atomic writes, and state
+  is re-read from disk per request, so synced files apply with no restart.
+
+Three things the installer cannot do for you:
+
+1. **Seed the standby before its first start** — the volume must carry the
+   active node's `auth.json` before the app ever runs, or bootstrap mints a
+   fresh signing key (`docker compose up --no-start`, run
+   `nexus-sso-ha-sync` once, then `up -d`). The kid check catches exactly
+   this mistake.
+2. **A TLS front proxy on both nodes**, serving the issuer hostname on 443
+   on all addresses (VIP included), with the same certificate.
+3. **The sync channel** — SSH to the VIP as a user that can read the state
+   directory (`sudo rsync` by default); the installer pins both peers' host
+   keys under the VIP's name so the alternation never trips host-key
+   checking.
+
+Honest limits, accepted by design: replication is asynchronous, so anything
+minted in the last sync interval before a failover (an invitation, an
+enrollment code, a sign-counter bump) is lost with it — re-mint and move on.
+A stale standby is safe for passkeys: the sign-counter check only rejects
+counters that go backwards, and a lagging copy is behind, not ahead. The
+login throttle is per-node memory, so an attacker gets one extra window; and
+both nodes must keep NTP time, since assertions live for two minutes.
+
 ## Tests
 
 ```bash

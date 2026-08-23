@@ -1,0 +1,47 @@
+# Nexus SSO VIP — rendered by ha/install-ha.sh; do not edit the template's
+# @PLACEHOLDERS@ by hand on a host, re-run the installer instead.
+#
+# Both nodes are configured state BACKUP with nopreempt: the VIP goes to
+# whichever healthy node wins the first election (the primary, by priority)
+# and then STAYS where it is when the other node recovers. Failback is a
+# deliberate operator action — restart keepalived on the current holder once
+# you are satisfied the recovered node's state is in sync — never an
+# automatic bounce onto a node whose state may be minutes stale.
+
+global_defs {
+    enable_script_security
+    script_user root
+}
+
+vrrp_script chk_nexus_sso {
+    script "/usr/local/bin/nexus-sso-ha-check"
+    interval 5
+    timeout 4
+    fall 2
+    rise 2
+    # No `weight`, deliberately. With a weight, a failed check only lowers
+    # the master's priority — and priority is only consulted on preemption,
+    # which nopreempt (correctly) disables, so the VIP would never move.
+    # Weightless, a failed check drives the instance to FAULT and the VIP is
+    # released immediately; on recovery the node re-enters BACKUP and stays
+    # there until the operator fails back.
+}
+
+vrrp_instance NEXUS_SSO {
+    state BACKUP
+    nopreempt
+    interface @INTERFACE@
+    virtual_router_id @ROUTER_ID@
+    priority @PRIORITY@
+    advert_int 1
+    unicast_src_ip @SRC_IP@
+    unicast_peer {
+@PEERS@
+    }
+    virtual_ipaddress {
+        @VIP@/@VIP_PREFIX@ dev @INTERFACE@
+    }
+    track_script {
+        chk_nexus_sso
+    }
+}

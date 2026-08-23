@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Health check for a Nexus SSO node, end to end: TLS front proxy on 443 ->
+# app -> signing key. Exits 0 only when the full path a browser would take
+# answers with the JWKS document — and, when SSO_EXPECT_KID is set, with the
+# *right* signing key. The kid check is what stops a mis-seeded instance
+# (one that minted its own key on an empty data directory) from ever being
+# promoted: it would answer 200 all day while every relying party rejected
+# its assertions.
+#
+# keepalived runs this against the local node (default address 127.0.0.1);
+# the sync script reuses it against the VIP by setting SSO_CHECK_ADDR.
+set -euo pipefail
+
+ENV_FILE=${NEXUSSSO_HA_ENV:-/etc/nexus-sso-ha/ha.env}
+# shellcheck source=/dev/null
+[ -r "$ENV_FILE" ] && . "$ENV_FILE"
+: "${SSO_HOST:?SSO_HOST not set (see ha.env)}"
+
+addr=${SSO_CHECK_ADDR:-127.0.0.1}
+body=$(curl -fsS --max-time "${SSO_CHECK_TIMEOUT:-4}" \
+       --resolve "${SSO_HOST}:443:${addr}" "https://${SSO_HOST}/sso/jwks")
+[ -z "${SSO_EXPECT_KID:-}" ] || printf '%s' "$body" | grep -qF "$SSO_EXPECT_KID"
