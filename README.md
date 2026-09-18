@@ -195,6 +195,61 @@ expressible. Adding such a claim would be additive here but would need every
 relying party to grow code to consume it — which is exactly the boundary this
 design draws.
 
+## The launcher
+
+The page after sign-in is a launcher: every registered application is a tile,
+and a tile is an ordinary `/sso/authorize` link, so the application opens
+already signed in. Two pages: **Applications** (the tools you run the lab
+with, grouped Control · Addressing & DNS · Compute · AI) and **Fleet** (each
+machine's own dashboard). Group, icon and page are inferred from the
+application's id, name and hostname and can be pinned per tile from its edit
+control (administrators), with a tagline, a hidden flag and the path to open
+at. The registry is the only list of tiles: enroll an application and it
+appears.
+
+Status is optional and read-only: the Nexus Controller's public wallboard
+(`NEXUSSSO_CONTROLLER_URL`), Nexus IPAM's overview with a read-only token
+(`NEXUSSSO_IPAM_URL` / `NEXUSSSO_IPAM_TOKEN`), and each DNSMAQ-MGR node's
+public `/api/health`. A feed that is down shows as *no status*, never as an
+error — the launcher must open on the day everything else is down.
+
+## OpenID Connect (vCenter, Proxmox, anything standard)
+
+Applications that speak standard OpenID Connect and nothing else get a second
+door into the **same** session: the issuer is also an OIDC provider
+(authorization-code flow, PKCE accepted, RS256 ID tokens signed with an RSA
+key generated on first use and kept in `auth.json`). A passkey touch here
+opens vCenter exactly as it opens a dashboard.
+
+- `/.well-known/openid-configuration`, `/oidc/authorize`, `/oidc/token`,
+  `/oidc/userinfo`, `/oidc/jwks`.
+- A client is an application in the registry with OIDC enabled in its edit
+  dialog: the application id is the `client_id`, redirect URIs are matched
+  exactly (never taken from the request), the secret is shown once.
+- Claims: `sub` and `preferred_username` are the issuer username, `groups`
+  is one of two role groups, `email` only when `NEXUSSSO_OIDC_EMAIL_DOMAIN`
+  is set.
+
+**Provisioning (SCIM 2.0).** vCenter only grants roles to users it has been
+told about and expects the identity provider to push them. Set the SCIM base
+URL and bearer token (from vCenter's federation wizard) on the application and
+*Sync people now*; afterwards every account created or removed here is pushed
+automatically. Users are keyed by `externalId` = username, which is also the
+OIDC `sub`; the two role groups are pushed as groups.
+
+**vCenter 8.0 U3** lists only AD FS, Okta, Entra ID and PingFederate as
+providers; choose *Okta* and point it at this issuer's discovery URL, client
+id and secret — the option is plain OIDC underneath. The redirect URI to
+register is `https://<vcenter>/federation/t/CUSTOMER/auth/response/oauth2`.
+`administrator@vsphere.local` keeps working locally (the small *Sign in with
+local account* link under the SSO button).
+
+**Proxmox** takes the same provider natively: Datacenter → Permissions →
+Realms → Add → OpenID Connect, issuer URL = this issuer, client id and secret
+from the dialog, username claim `preferred_username`. Register both the bare
+origin and the slashed form (`https://pve:8006` and `https://pve:8006/`) as
+redirect URIs — the Proxmox UI sends the bare origin.
+
 ## How a sign-in goes
 
 ```

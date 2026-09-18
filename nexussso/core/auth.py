@@ -50,6 +50,12 @@ LOCKOUT_WINDOW = 300
 # here — the one-time code is the credential, checked inside the handler.
 PUBLIC_ENDPOINTS = {'api_login', 'api_me', 'index', 'static',
                     'sso_authorize', 'sso_jwks', 'sso_enroll',
+                    # The OpenID Connect face: discovery and the JWKS are
+                    # public by nature; authorize renders the login screen;
+                    # token and userinfo authenticate with the client secret
+                    # and the access token respectively, inside the handler.
+                    'oidc_discovery', 'oidc_jwks', 'oidc_authorize',
+                    'oidc_token', 'oidc_userinfo',
                     # Passkey sign-in only. Registration stays behind a
                     # session: you prove who you are before adding a key.
                     'login_options', 'login_verify',
@@ -65,7 +71,12 @@ PUBLIC_ENDPOINTS = {'api_login', 'api_me', 'index', 'static',
 # the safe direction to be wrong in.
 SELF_SERVICE_ENDPOINTS = {'api_logout', 'change_password', 'sso_resume',
                           'passkeys_list', 'register_options',
-                          'register_verify', 'passkeys_delete'}
+                          'register_verify', 'passkeys_delete',
+                          # The launcher is the page everyone lands on: the
+                          # tiles are the applications a person may sign in
+                          # to anyway, and status is what the wallboard shows
+                          # anonymously. Editing a tile stays administration.
+                          'launcher_get', 'launcher_status'}
 
 ROLE_ADMIN = 'admin'
 ROLE_USER = 'user'
@@ -325,6 +336,8 @@ def users_create():
     cfg.setdefault('users', {})[name] = {'password': generate_password_hash(pw),
                                          'role': role, 'must_change': True}
     save_config(cfg)
+    from ..scim import on_user_changed
+    on_user_changed(name)
     return jsonify({'success': True, 'role': role})
 
 
@@ -346,4 +359,6 @@ def users_delete(username):
                         'error': 'Cannot delete the last administrator'}), 400
     del users[username]
     save_config(cfg)
+    from ..scim import on_user_changed
+    on_user_changed(username, removed=True)
     return jsonify({'success': True})

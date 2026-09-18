@@ -45,6 +45,15 @@ services:
       # Only read on first run, to create the initial admin. Remove it from
       # .env afterwards.
       NEXUSSSO_ADMIN_PASSWORD: "${NEXUSSSO_ADMIN_PASSWORD:-}"
+      # Launcher status feeds — all optional, all read-only (see .env.example).
+      NEXUSSSO_CONTROLLER_URL: "${NEXUSSSO_CONTROLLER_URL:-}"
+      NEXUSSSO_IPAM_URL: "${NEXUSSSO_IPAM_URL:-}"
+      NEXUSSSO_IPAM_TOKEN: "${NEXUSSSO_IPAM_TOKEN:-}"
+      NEXUSSSO_FEEDS_VERIFY: "${NEXUSSSO_FEEDS_VERIFY:-0}"
+      # OpenID Connect claim shaping (see .env.example).
+      NEXUSSSO_OIDC_EMAIL_DOMAIN: "${NEXUSSSO_OIDC_EMAIL_DOMAIN:-}"
+      NEXUSSSO_OIDC_GROUP_ADMIN: "${NEXUSSSO_OIDC_GROUP_ADMIN:-nexus-admins}"
+      NEXUSSSO_OIDC_GROUP_USER: "${NEXUSSSO_OIDC_GROUP_USER:-nexus-users}"
     volumes:
       - nexus-sso-data:/data
 

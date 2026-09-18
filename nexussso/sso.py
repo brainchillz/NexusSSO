@@ -74,6 +74,12 @@ def sso_resume():
     pending = session.pop('pending_sso', None)
     if not pending or not current_user():
         return jsonify({'success': True, 'redirect': None})
+    if pending.get('kind') == 'oidc':
+        from .oidc import client, code_redirect
+        aud = client(pending.get('client_id'))
+        if not aud or pending.get('redirect_uri') not in (aud['oidc'].get('redirect_uris') or []):
+            return jsonify({'success': True, 'redirect': None})
+        return jsonify({'success': True, 'redirect': code_redirect(pending, current_user())})
     aud = audiences.get(pending.get('aud'))
     if not aud:
         return jsonify({'success': True, 'redirect': None})
@@ -186,7 +192,19 @@ def sso_jwks():
 
 @bp.route('/api/audiences')
 def audiences_list():
-    return jsonify({'success': True, 'audiences': audiences.load()})
+    # Secrets never leave: the OIDC client secret and the SCIM bearer token
+    # are reduced to booleans.
+    from .oidc import public_oidc
+    from .scim import public_scim
+    out = []
+    for a in audiences.load():
+        pub = {k: v for k, v in a.items() if k not in ('oidc', 'scim')}
+        if a.get('oidc'):
+            pub['oidc'] = public_oidc(a)
+        if a.get('scim'):
+            pub['scim'] = public_scim(a)
+        out.append(pub)
+    return jsonify({'success': True, 'audiences': out})
 
 
 @bp.route('/api/audiences', methods=['POST'])
@@ -230,6 +248,17 @@ def audiences_update(aud_id):
             if problem:
                 return jsonify({'success': False, 'error': problem}), 400
             a['callback'] = callback
+        # Launcher presentation: group, icon, tagline, controller host, hidden,
+        # launch URL. Validated by the launcher module; empty clears a pin.
+        from .launcher import validate_tile_fields
+        delta, problem = validate_tile_fields(data)
+        if problem:
+            return jsonify({'success': False, 'error': problem}), 400
+        for k, v in delta.items():
+            if v in ('', False, None):
+                a.pop(k, None)
+            else:
+                a[k] = v
         audiences.save(items)
         return jsonify({'success': True})
     return jsonify({'success': False, 'error': 'No such application'}), 404

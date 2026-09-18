@@ -36,6 +36,10 @@ def create_app():
     app.before_request(auth.require_login)
     app.register_blueprint(auth.bp)
     app.register_blueprint(sso.bp)
+    from . import launcher, oidc, scim
+    app.register_blueprint(launcher.bp)
+    app.register_blueprint(oidc.bp)
+    app.register_blueprint(scim.bp)
 
     # Passkeys are opt-in for the operator. Off means the routes do not
     # exist at all — a 404, not a 403 — the webauthn dependency is never

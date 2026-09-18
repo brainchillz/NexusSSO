@@ -531,6 +531,276 @@ async function submitUser(e) {
   loadUsers();
 }
 
+// ─── Launcher ───────────────────────────────────────────
+// Tiles come from the registry (one list, no second config); status from
+// /api/launcher/status, refreshed while the page is open. A tile is a plain
+// link to /sso/authorize, so the application opens already signed in.
+
+let launcherData = null;
+let statusTimer = null;
+
+const icon = (name) =>
+  `<svg aria-hidden="true"><use href="#li-${name}"/></svg>`;
+
+const esc = (s) => String(s == null ? '' : s)
+  .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
+
+let launcherView = localStorage.getItem('launcherView') || 'apps';
+
+function setView(v) {
+  launcherView = v;
+  localStorage.setItem('launcherView', v);
+  if (launcherData) renderLauncher(launcherData);
+}
+
+function renderLauncher(d) {
+  launcherData = d;
+  const host = $('launcher-groups');
+  host.textContent = '';
+  const tabs = $('launcher-tabs');
+  tabs.innerHTML = d.views.map((v) => {
+    const n = d.tiles.filter((t) => t.view === v.id).length;
+    return `<button type="button" class="tab ${v.id === launcherView ? 'on' : ''}" data-view="${v.id}">
+      ${esc(v.label)} <span class="n">${n}</span></button>`;
+  }).join('');
+  tabs.querySelectorAll('button').forEach((b) => b.addEventListener('click', () => setView(b.dataset.view)));
+  const visible = d.tiles.filter((t) => t.view === launcherView);
+  $('launcher-empty').hidden = visible.length > 0;
+  for (const g of d.groups) {
+    const items = visible.filter((t) => t.group === g.id);
+    if (!items.length) continue;
+    const sec = document.createElement('section');
+    sec.className = 'group';
+    sec.innerHTML = `<h2>${esc(g.label)}</h2><div class="tiles"></div>`;
+    const grid = sec.querySelector('.tiles');
+    for (const t of items) {
+      const a = document.createElement('a');
+      a.className = 'tile';
+      a.dataset.group = t.group;
+      a.dataset.id = t.id;
+      a.href = t.href;
+      a.target = '_blank';
+      a.rel = 'noopener';
+      a.title = `${t.name} — opens ${t.origin} signed in`;
+      a.innerHTML = `<div class="well">${icon(t.icon)}</div>
+        <div class="tile-body">
+          <div class="tile-name">${esc(t.name)}</div>
+          <div class="tile-tag">${esc(t.tagline || t.host)}</div>
+          <div class="tile-status unknown" id="ts-${esc(t.id)}"><span>…</span></div>
+        </div>`;
+      if (d.is_admin) {
+        const b = document.createElement('button');
+        b.className = 'tile-edit';
+        b.type = 'button';
+        b.textContent = 'edit';
+        b.title = 'Tile settings';
+        b.addEventListener('click', (e) => { e.preventDefault(); openTile(t.id); });
+        a.appendChild(b);
+      }
+      grid.appendChild(a);
+    }
+    host.appendChild(sec);
+  }
+}
+
+function stat(label, value, sub, cls) {
+  return `<div class="stat ${cls || ''}"><div class="k">${esc(label)}</div>
+    <div class="v">${value}</div><div class="s">${esc(sub || '')}</div></div>`;
+}
+
+function renderStatus(s) {
+  for (const [id, st] of Object.entries(s.tiles || {})) {
+    const el = document.getElementById('ts-' + id);
+    if (!el) continue;
+    el.className = 'tile-status ' + (st.state || 'unknown');
+    el.title = st.host ? `${st.host}: ${st.detail || st.state}` : (st.detail || '');
+    el.querySelector('span').textContent =
+      st.state === 'unknown' ? 'no status' : (st.detail || st.state);
+  }
+  const sum = s.summary || {};
+  const parts = [];
+  if (sum.fleet) {
+    const f = sum.fleet;
+    const bad = f.red + f.yellow;
+    parts.push(stat('Fleet', `${f.green}<small>/ ${f.total} healthy</small>`,
+      bad ? `${f.yellow} degraded · ${f.red} down` : (f.warming ? 'controller warming up' : 'all green'),
+      f.red ? 'down' : (f.yellow ? 'warn' : '')));
+  } else if (s.configured && !s.configured.controller) {
+    parts.push(stat('Fleet', '—', 'controller feed not configured'));
+  } else if (s.errors && s.errors.controller) {
+    parts.push(stat('Fleet', '—', 'controller unreachable', 'down'));
+  }
+  if (sum.ipam) {
+    const i = sum.ipam;
+    parts.push(stat('Addresses', `${i.assigned ?? '—'}<small>/ ${i.addresses ?? '—'} assigned</small>`,
+      `${i.networks ?? '—'} networks · ${i.vms ?? '—'} VMs · ${i.devices ?? '—'} devices`));
+  } else if (s.configured && !s.configured.ipam) {
+    parts.push(stat('Addresses', '—', 'IPAM feed not configured'));
+  } else if (s.errors && s.errors.ipam) {
+    parts.push(stat('Addresses', '—', 'IPAM unreachable', 'down'));
+  }
+  if (sum.dns) {
+    parts.push(stat('DNS', `${sum.dns.ok}<small>/ ${sum.dns.total} resolvers up</small>`,
+      sum.dns.ok === sum.dns.total ? 'answering' : 'a resolver is not answering',
+      sum.dns.ok === sum.dns.total ? '' : 'down'));
+  }
+  parts.push(stat('Sign-in', `${sum.apps ?? 0}<small>applications</small>`, 'one session, every tile'));
+  $('summary').innerHTML = parts.join('');
+  $('summary').hidden = false;
+}
+
+async function loadLauncher() {
+  const d = await api('/api/launcher');
+  renderLauncher(d);
+  refreshStatus();
+  if (statusTimer) clearInterval(statusTimer);
+  statusTimer = setInterval(() => { if (!document.hidden) refreshStatus(); }, 20000);
+}
+
+async function refreshStatus() {
+  try { renderStatus(await api('/api/launcher/status')); } catch (ex) { /* keep last */ }
+}
+
+// ─── Tile editor (admin) ─────────────────────────────────
+
+let tileIcon = '';
+
+function openTile(id) {
+  const t = launcherData.tiles.find((x) => x.id === id);
+  if (!t) return;
+  $('t-title').textContent = t.id;
+  $('t-name').value = t.name;
+  $('t-tagline').value = t.tagline || '';
+  $('t-node').value = t.node || '';
+  $('t-url').value = t.next && t.next !== '/' ? t.origin + t.next : '';
+  $('t-hidden').checked = false;
+  $('t-view').value = t.view;
+  const sel = $('t-group');
+  sel.innerHTML = launcherData.groups.map((g) =>
+    `<option value="${g.id}" ${g.id === t.group ? 'selected' : ''}>${esc(g.label)}</option>`).join('');
+  tileIcon = t.icon;
+  const pick = $('t-icons');
+  pick.innerHTML = launcherData.icons.map((i) =>
+    `<button type="button" data-icon="${i}" class="${i === tileIcon ? 'on' : ''}" title="${i}">${icon(i)}</button>`).join('');
+  pick.querySelectorAll('button').forEach((b) => b.addEventListener('click', () => {
+    tileIcon = b.dataset.icon;
+    pick.querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b));
+  }));
+  $('tile-err').hidden = true;
+  $('tile-backdrop').hidden = false;
+  $('t-name').focus();
+  loadIntegrations(id);
+}
+
+const closeTile = () => { $('tile-backdrop').hidden = true; };
+
+// ─── OIDC + SCIM on an application ─────────────────────
+
+let editingId = null;
+
+async function loadIntegrations(id) {
+  editingId = id;
+  const r = await api('/api/audiences');
+  const a = (r.audiences || []).find((x) => x.id === id) || {};
+  const o = a.oidc || {};
+  $('oidc-disc').textContent = location.origin + '/.well-known/openid-configuration';
+  $('o-uris').value = (o.redirect_uris || []).join('\n');
+  $('o-enabled').checked = !!o.enabled;
+  $('oidc-state').className = 'state ' + (o.enabled ? 'on' : 'off');
+  $('oidc-state').textContent = o.enabled ? 'enabled' : (o.has_secret ? 'configured, off' : 'off');
+  $('o-secret-out').hidden = true;
+  $('o-err').hidden = true;
+  const s = a.scim || {};
+  $('s-url').value = s.base_url || '';
+  $('s-token').value = '';
+  $('s-token').placeholder = s.has_token ? 'stored — leave blank to keep' : 'paste the token from the application';
+  $('s-verify').checked = !!s.verify;
+  $('scim-state').className = 'state ' + (s.has_token ? 'on' : 'off');
+  $('scim-state').textContent = s.has_token
+    ? (s.last_sync ? `synced ${new Date(s.last_sync.ts * 1000).toLocaleString()}${s.last_sync.ok ? '' : ' (errors)'}` : 'configured')
+    : 'off';
+  $('s-out').hidden = true;
+  $('s-err').hidden = true;
+  $('oidc-details').open = !!o.enabled;
+  $('scim-details').open = !!s.has_token;
+}
+
+async function saveOidc(regenerate) {
+  const err = $('o-err');
+  err.hidden = true;
+  try {
+    const r = await api('/api/audiences/' + encodeURIComponent(editingId) + '/oidc', jsonPost({
+      redirect_uris: $('o-uris').value.split('\n').map((x) => x.trim()).filter(Boolean),
+      enabled: $('o-enabled').checked,
+      regenerate_secret: !!regenerate,
+    }));
+    if (r.secret) {
+      $('o-secret-out').textContent =
+        `client_id:     ${editingId}\nclient_secret: ${r.secret}\ndiscovery:     ${r.discovery}\n\nShown once — copy it into the application now.`;
+      $('o-secret-out').hidden = false;
+    }
+    await loadIntegrations(editingId);
+    if (r.secret) { $('o-secret-out').hidden = false; $('oidc-details').open = true; }
+  } catch (ex) { err.textContent = ex.message; err.hidden = false; }
+}
+
+async function saveScim(action) {
+  const err = $('s-err');
+  err.hidden = true;
+  const out = $('s-out');
+  out.hidden = true;
+  try {
+    if (action === 'sync') {
+      const r = await api('/api/audiences/' + encodeURIComponent(editingId) + '/scim/sync', jsonPost({}));
+      out.textContent = Object.entries(r.users).map(([u, d]) => `${u}: ${d}`).join('\n') + '\n' +
+        Object.entries(r.groups).map(([g, d]) => `${g}: ${d}`).join('\n');
+      out.hidden = false;
+    } else if (action === 'clear') {
+      if (!confirm('Forget the SCIM endpoint and token for this application?')) return;
+      await api('/api/audiences/' + encodeURIComponent(editingId) + '/scim', jsonPost({ clear: true }));
+    } else {
+      const body = { base_url: $('s-url').value.trim(), verify: $('s-verify').checked };
+      if ($('s-token').value.trim()) body.token = $('s-token').value.trim();
+      await api('/api/audiences/' + encodeURIComponent(editingId) + '/scim', jsonPost(body));
+    }
+    await loadIntegrations(editingId);
+    if (action === 'sync') { out.hidden = false; $('scim-details').open = true; }
+  } catch (ex) { err.textContent = ex.message; err.hidden = false; }
+}
+
+async function submitTile(e) {
+  e.preventDefault();
+  const id = $('t-title').textContent;
+  const err = $('tile-err');
+  err.hidden = true;
+  try {
+    await api('/api/audiences/' + encodeURIComponent(id), jsonPost({
+      name: $('t-name').value.trim(),
+      tagline: $('t-tagline').value.trim(),
+      group: $('t-group').value,
+      icon: tileIcon,
+      node: $('t-node').value.trim(),
+      launch_url: $('t-url').value.trim(),
+      hidden: $('t-hidden').checked,
+      view: $('t-view').value,
+    }));
+  } catch (ex) {
+    err.textContent = ex.message;
+    err.hidden = false;
+    return;
+  }
+  closeTile();
+  loadLauncher();
+  if (launcherData && launcherData.is_admin) loadAudiences();
+}
+
+function toggleAdmin() {
+  const area = $('admin-area');
+  area.hidden = !area.hidden;
+  $('admin-btn').textContent = area.hidden ? 'Administration' : 'Hide administration';
+  if (!area.hidden) area.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
 // ─── Signing key ────────────────────────────────────────
 
 async function loadKey() {
@@ -567,10 +837,11 @@ async function start() {
   $('brand-sub').textContent =
     `${me.user}${me.is_admin ? '' : ' (person)'} · ${me.fqdn} · v${me.version}`;
 
-  // Administration is hidden from an ordinary account. This is presentation
-  // only — the server refuses these routes with a 403 regardless of what the
-  // page chooses to draw.
-  const jobs = [];
+  // The launcher is the page. Administration is hidden from an ordinary
+  // account and collapsed for an administrator — presentation only; the
+  // server refuses these routes with a 403 regardless of what the page draws.
+  const jobs = [loadLauncher()];
+  $('admin-btn').hidden = !me.is_admin;
   for (const id of ['apps-panel', 'codes-panel', 'people-panel', 'key-panel']) {
     $(id).hidden = !me.is_admin;
   }
@@ -598,6 +869,17 @@ async function boot() {
   $('join-form').addEventListener('submit', doJoin);
   $('logout-btn').addEventListener('click', doLogout);
   $('theme-btn').addEventListener('click', toggleTheme);
+  $('admin-btn').addEventListener('click', toggleAdmin);
+  $('tile-form').addEventListener('submit', submitTile);
+  $('tile-cancel').addEventListener('click', closeTile);
+  $('tile-close').addEventListener('click', closeTile);
+  $('o-save').addEventListener('click', () => saveOidc(false));
+  $('o-secret').addEventListener('click', () => {
+    if (confirm('Generate a new client secret? The old one stops working immediately.')) saveOidc(true);
+  });
+  $('s-save').addEventListener('click', () => saveScim('save'));
+  $('s-sync').addEventListener('click', () => saveScim('sync'));
+  $('s-clear').addEventListener('click', () => saveScim('clear'));
   $('add-btn').addEventListener('click', openModal);
   $('enroll-btn').addEventListener('click', openEnroll);
   $('enroll-cancel').addEventListener('click', closeEnroll);
@@ -619,6 +901,7 @@ async function boot() {
     if (!$('modal-backdrop').hidden) closeModal();
     if (!$('enroll-backdrop').hidden) closeEnroll();
     if (!$('user-backdrop').hidden) closeUser();
+    if (!$('tile-backdrop').hidden) closeTile();
   });
 
   // An invitation link is a distinct entry point: the visitor has no account
@@ -631,8 +914,8 @@ async function boot() {
   } catch (ex) {
     // /sso/authorize renders this page for a signed-out visitor; the audience
     // it was heading for is in the query string.
-    const aud = new URLSearchParams(location.search).get('aud');
-    showLogin(aud);
+    const params = new URLSearchParams(location.search);
+    showLogin(params.get('aud') || params.get('client_id'));
     // api() throws away the body of a non-2xx, and the passkey flag rides on
     // the signed-out 401. Read it directly.
     try {
